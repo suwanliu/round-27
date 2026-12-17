@@ -25,9 +25,9 @@ For other boards, first bound each vehicle by the order of its lane, then expand
 
 An extreme position can be dropped when moving it one square inward adds a square no other vehicle can use. This preserves an optimal path because mapping that extreme to its neighbor only removes slides and cannot cause a collision. The starting and goal positions are kept.
 
-The solver runs unit-cost breadth-first search. A first pass limits the total path estimate to the initial lower bound plus five. It updates the estimate using A's remaining distance and the minimum slides to clear each current blocker. Every prefix of a solution within that limit passes the bound. If the pass finds no solution, a fresh unrestricted search starts.
+The solver runs unit-cost breadth-first search. When there are more than two opening moves, a first pass limits the total path estimate to the initial lower bound plus three slides, or five with ten or more relevant vehicles. It updates the estimate using A's remaining distance and the minimum slides to clear each current blocker. Every prefix of a solution within that limit passes the bound. If the pass is skipped or finds no solution, a fresh unrestricted search starts. These thresholds affect performance only. Identical boards within a batch share a result.
 
-Two bits represent each possible placement, one per direction. A transition changes only the moving vehicle's placement and the occupancy of its two endpoint cells. Masks update the available moves without rescanning the board.
+Two bits represent each possible placement, one per direction. The highest bits encode A, so a single integer comparison determines if a given column is ahead of its right end. Each pair of adjacent placements shares one precomputed XOR mask for the forward and backward moves. A transition changes only the moving vehicle's placement and the occupancy of its two endpoint cells. Masks update the available moves without rescanning the board.
 
 The search uses sleep sets to avoid exploring equivalent orders of independent slides. It visits children in decreasing bit order. An earlier option stays asleep while other vehicles move without occupying its destination. When the destination becomes free again the option wakes up. Moving the vehicle itself replaces both old options, and the immediate reversal would revisit its parent.
 

@@ -111,88 +111,76 @@ def distance(board):
                 changed = True
             info[5], info[6] = lo, hi
 
-    # Each placement has two bits, one for each direction. Both bits
-    # are set in the position key. An enabled move uses just one.
-    cover = [0] * 36
+    # Take A's moves first, then consider the other vehicles in board
+    # order. A occupies the high bits of the packed position.
+    required.remove(65)
+    required.sort(key=board.index, reverse=True)
+    required.append(65)
     enter = [0] * 36
-    placements = []
+    cover = [0] * 36
+    edges = []
     state = 0
+    bit = 1
     for car in required:
         cell, end, step, _, _, origin, hi = cars[car]
         span = end - cell
-        count = 1 + (hi - origin - span) // step
-        base = 1 << (2 * len(placements))
-        state |= 3 * base << (2 * ((cell - origin) // step))
-
-        # Lower bound: remaining slides of A plus each vertical
-        # blocker's distance to clear row 2, only while ahead of A.
+        last = hi - span
+        state |= (3 * bit) << (2 * ((cell - origin) // step))
         if car == 65:
-            # Rightward move from the penultimate placement.
-            finish = base << (2 * count - 3)
-            costs = range(count - 1, -1, -1)
-            ahead = -1
-            first_x = origin - 12
-            a_mask = (1 << (2 * count)) - 1
-        elif step == 6 and origin % 6 > first_x + 1:
-            col = origin % 6
-            ahead = a_mask & ((1 << (2 * (col - 1 - first_x))) - 1)
-            costs = []
-            for row in range(origin // 6, origin // 6 + count):
-                if row <= 2 <= row + span // 6:
-                    costs.append(1 if span == 6 else 3 - row)
-                else:
-                    costs.append(0)
-        else:
-            costs = [0] * count
-            ahead = 0
-        for i in range(count):
-            bit = base << (2 * i)
-            start = origin + i * step
+            finish = bit << (2 * (last - origin) - 1)
+            # below[c] exceeds the packed state exactly when column c
+            # lies ahead of A. Its first possible right end is origin-11.
+            below = [bit << (2 * max(0, c + 11 - origin)) for c in range(6)]
+        for start in range(origin, last + 1, step):
             stop = start + span
-            for c in range(start, stop + 1, step):
-                cover[c] |= bit
-            if i:
-                enter[start - step] |= bit
-            if i + 1 < count:
-                enter[stop + step] |= 2 * bit
-            placements.append((bit, start, stop, step, i, count, costs, ahead))
-
-    # Index transitions by the bit length of their direction bit.
-    # Only one square becomes empty and only one becomes occupied.
-    table = [None] * (2 * len(placements) + 1)
-    awake = 0
-    for bit, start, stop, step, i, count, costs, ahead in placements:
-        for sign in (-1, 1):
-            j = i + sign
-            if not 0 <= j < count:
-                continue
-            if sign < 0:
-                move = bit
-                dest = start - step
-                vacated = stop
-                after = bit >> 2
-                forward = after if j else 0
-            else:
-                move = bit * 2
+            cover[start] |= bit
+            cover[stop] |= bit
+            if span != step:
+                cover[start + step] |= bit
+            if start < last:
+                # Both directions use the same pair of placements.
                 dest = stop + step
-                vacated = start
-                after = bit << 2
-                forward = after * 2 if j + 1 < count else 0
-            if state & move and not state & cover[dest]:
-                awake |= move
-            # Higher bits were explored first. Keep only lower choices
-            # that neither move this car nor enter the occupied cell.
-            keep = (move - 1) & ~(enter[dest] | (3 * bit))
-            wake = enter[vacated] & ~(3 * after)
-            obstacle = cover[dest + sign * step] if forward else 0
-            table[move.bit_length()] = (move, 3 * (bit | after), keep, wake,
-                                        forward, obstacle, costs[j] - costs[i], ahead)
+                enter[dest] |= bit << 1
+                enter[start] |= bit << 2
+                if car == 65 or span == 12:
+                    delta = -1
+                elif step == 6:
+                    delta = (14 <= dest < 18) - (14 <= start < 18)
+                else:
+                    delta = 0
+                edges.append((bit, start, dest, step, start > origin, dest < hi, delta))
+            bit <<= 2
+
+    table = [None] * bit.bit_length()
+    awake = 0
+    for bit, start, dest, step, back, forth, delta in edges:
+        pos, neg = bit << 1, bit << 2
+        change = 15 * bit
+        if state & pos and not state & cover[dest]:
+            awake |= pos
+        if state & neg and not state & cover[start]:
+            awake |= neg
+        # The bound counts vertical blockers only ahead of A. For
+        # horizontal moves only A has nonzero delta, always counted.
+        threshold = below[start % 6] if step == 6 else below[5]
+        idx = pos.bit_length()
+        # Keep lower-priority independent moves. Wake entrants to the
+        # vacated square except the immediate reversal of this slide.
+        table[idx] = (pos, change, (bit - 1) & ~enter[dest], enter[start] ^ neg,
+                      bit << 3 if forth else 0, cover[dest + step] if forth else 0,
+                      delta, threshold)
+        table[idx + 1] = (neg, change, (neg - 1) & ~enter[start], enter[dest] ^ pos,
+                          bit if back else 0, cover[start - step] if back else 0,
+                          -delta, threshold)
 
     # First try paths up to five slides beyond the lower bound. Slack
     # changes by -1 minus the change in the bound. Passing a column
     # cannot change a blocker contribution: the crossing cell is empty.
     # A miss always restarts with unrestricted BFS below.
-    layer = [(state, awake, 5)]
+    if not awake:
+        return -1
+    margin = 5 if len(required) >= 10 else 3
+    layer = [(state, awake, margin)] if awake.bit_count() > 2 else []
     visited = {state}
     depth = 0
     while layer:
@@ -201,20 +189,19 @@ def distance(board):
         for s, available, slack in layer:
             while available:
                 (move, change, keep, wake, forward, obstacle,
-                 delta, ahead) = table[available.bit_length()]
+                 cost, threshold) = table[available.bit_length()]
                 available ^= move
                 left = slack - 1
-                if delta and ahead & s:
-                    left -= delta
+                if cost and s < threshold:
+                    left -= cost
                 if left < 0:
                     continue
-                child = s ^ change
                 if move == finish:
                     return depth
                 options = (available & keep) | (s & wake)
                 if forward and not s & obstacle:
                     options |= forward
-                if options and child not in visited:
+                if options and (child := s ^ change) not in visited:
                     visited.add(child)
                     following.append((child, options, left))
         layer = following
@@ -223,33 +210,43 @@ def distance(board):
     # earlier sibling can be skipped in later branches as long as its
     # move stays enabled: it commutes to the front of that suffix,
     # producing an earlier path of the same length to the same board.
-    layer = [(state, awake)]
+    # Store alternating state and available-move masks without tuples.
+    layer = [state, awake]
     visited = {state}
     depth = 0
     while layer:
         depth += 1
         following = []
-        for s, available in layer:
-            while available:
+        it = iter(layer)
+        for s in it:
+            available = next(it)
+            while True:
                 move, change, keep, wake, forward, obstacle, _, _ = table[available.bit_length()]
-                available ^= move
-                child = s ^ change
                 if move == finish:
                     return depth
                 options = (available & keep) | (s & wake)
                 if forward and not s & obstacle:
                     options |= forward
-                if options and child not in visited:
+                if options and (child := s ^ change) not in visited:
                     visited.add(child)
-                    following.append((child, options))
+                    following.append(child)
+                    following.append(options)
+                if available == move:
+                    break
+                available ^= move
         layer = following
     return -1
 
 
 def solve(data):
     rows = data.split()
-    answers = [str(distance(b"".join(rows[i:i + 6])))
-               for i in range(1, 6 * int(rows[0]) + 1, 6)]
+    answers = []
+    cache = {}
+    for i in range(1, 6 * int(rows[0]) + 1, 6):
+        board = b"".join(rows[i:i + 6])
+        if board not in cache:
+            cache[board] = str(distance(board))
+        answers.append(cache[board])
     return "\n".join(answers) + "\n"
 
 
